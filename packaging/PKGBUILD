@@ -1,8 +1,12 @@
 # Maintainer: marvelxcodes <ramakrishnan0046@gmail.com>
 #
 # Builds the checkout this file lives in, so run makepkg from packaging/ with
-# the sibling path dependencies checked out next to the repository:
-# ../crownos-ipc.
+# the sibling path dependencies checked out next to the repository, as
+# .github/workflows/package.yml does: ../crownos-config, ../crownos-ipc and
+# ../crownos-protocols (plus whatever those path-depend on).
+#
+# The user unit has no default.target.wants link: the installer enables it
+# with `systemctl --global enable` when the user chooses the Advanced AI level.
 
 pkgname=crownos-secrets-manager
 pkgver=0.1.0
@@ -11,7 +15,7 @@ pkgdesc="The CrownOS secrets manager: agents use secrets by name and never read 
 arch=(x86_64)
 url="https://github.com/Crown-OS/crownos-secrets-manager"
 license=('MIT OR Apache-2.0')
-depends=(glibc gcc-libs systemd bubblewrap)
+depends=(glibc gcc-libs systemd bubblewrap ca-certificates)
 makedepends=(cargo)
 options=(!lto !debug)
 
@@ -32,7 +36,5 @@ package() {
   cd "$_workspace"
   install -Dm755 "$srcdir"/target/release/{crownos-secretsd,crownos-secrets,crownos-secrets-mcp} -t "$pkgdir/usr/bin"
   install -Dm644 packaging/systemd/crownos-secretsd.service -t "$pkgdir/usr/lib/systemd/user"
-  install -d "$pkgdir/usr/lib/systemd/user/default.target.wants"
-  ln -s ../crownos-secretsd.service "$pkgdir/usr/lib/systemd/user/default.target.wants/crownos-secretsd.service"
   install -Dm644 LICENSE-{MIT,APACHE} -t "$pkgdir/usr/share/licenses/$pkgname"
 }

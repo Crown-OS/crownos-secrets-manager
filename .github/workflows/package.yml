@@ -1,0 +1,77 @@
+# Builds the crownos-secrets-manager package from packaging/PKGBUILD on a v* tag
+# and publishes it on the release, where Crown-OS/crownos-iso picks it up.
+#
+# Crown-OS/.github's arch-package.yml ships no packaging/systemd, so this builds
+# our own PKGBUILD instead: it also installs the user service of the daemon.
+# siblings.lock records the sibling commits the package was built against, for
+# the pin.
+name: Package
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: build and publish
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: Crown-OS/.github/.github/actions/prepare-workspace@main
+
+      - name: Record the sibling commits
+        env:
+          REPOSITORY: ${{ github.event.repository.name }}
+        run: |
+          mkdir -p out
+          for git_dir in */.git; do
+            sibling=${git_dir%/.git}
+            [[ $sibling == "$REPOSITORY" ]] && continue
+            repository=$(basename "$(git -C "$sibling" remote get-url origin)" .git)
+            echo "$sibling Crown-OS/$repository $(git -C "$sibling" rev-parse HEAD)"
+          done > out/siblings.lock
+          cat out/siblings.lock
+
+      - name: Package
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+            sed -i "s/^pkgver=.*/pkgver=${version//-/_}/" crownos-secrets-manager/packaging/PKGBUILD
+          fi
+          useradd --create-home builder
+          chown -R builder .
+          runuser -u builder -- rustup default 1.100.0
+          cd crownos-secrets-manager/packaging
+          runuser -u builder -- env PKGDEST="$GITHUB_WORKSPACE/out" makepkg --nodeps --noconfirm
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" out/*.pkg.tar.zst out/siblings.lock --repo "$GITHUB_REPOSITORY" --clobber
+
+  notify-iso:
+    name: rebuild the ISO
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.CROWNOS_ISO_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::CROWNOS_ISO_DISPATCH_TOKEN is not set; crownos-iso picks this release up on its next build."
+            exit 0
+          fi
+          gh api repos/Crown-OS/crownos-iso/dispatches \
+            -f event_type=component-updated -f "client_payload[repository]=$GITHUB_REPOSITORY"
