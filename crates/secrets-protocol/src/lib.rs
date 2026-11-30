@@ -7,8 +7,10 @@
 //! ([`transfer`]), never inside a message.
 
 pub mod error_code;
+pub mod matching;
 pub mod transfer;
 
+pub use matching::VaultMatch;
 use secrets_core::{
     Binding, RunTemplate, SecretKind, SecretName, TemplateName, UseOutcome, VaultSettings,
 };

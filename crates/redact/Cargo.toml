@@ -1,0 +1,16 @@
+[package]
+name = "crownos-redact"
+description = "The one redaction filter of CrownOS: finds secrets in screen text, replaces them by name and fills them in images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+secrets-protocol = { workspace = true }
+
+regex = { workspace = true, features = ["perf", "unicode-case"] }
+
+[lints]
+workspace = true

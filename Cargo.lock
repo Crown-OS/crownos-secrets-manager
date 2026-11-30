@@ -491,6 +491,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crownos-redact"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "secrets-protocol",
+]
+
+[[package]]
 name = "crownos-secrets"
 version = "0.1.0"
 dependencies = [

@@ -9,6 +9,7 @@ members = [
     "crates/daemon",
     "crates/cli",
     "crates/mcp",
+    "crates/redact",
 ]
 
 [workspace.package]
