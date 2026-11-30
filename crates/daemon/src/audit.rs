@@ -21,6 +21,10 @@ pub(crate) fn admin_call(caller: &Caller, call: &str, name: Option<&SecretName>,
     tracing::info!(target: AUDIT_TARGET, actor = %caller, call, secret = %name, %outcome, "admin");
 }
 
+pub(crate) fn match_refused(caller: &Caller, outcome: &str) {
+    tracing::info!(target: AUDIT_TARGET, actor = %caller, %outcome, "match-secrets");
+}
+
 pub(crate) fn proxy_authority_made(hosts: &str) {
     tracing::info!(target: AUDIT_TARGET, %hosts, "new proxy CA");
 }

@@ -1,8 +1,9 @@
 //! The miss rate of the entropy rule on random tokens, and its false alarms on real names.
 //!
 //! The limits come from a measurement of 21 198 runs of 24 or more characters in the CrownOS
-//! sources (Rust, TOML, Markdown, JSON, TypeScript and more). The rule flagged none of their
-//! identifiers. It flagged only random strings: test keys, base64 blobs and disk serial numbers.
+//! sources (Rust, TOML, Markdown, JSON, TypeScript and more). The rule flagged 198 of them and no
+//! code identifier: 185 random strings (test keys, base64 data), 12 disk model and serial ids and
+//! 1 device name.
 //! Run with `--nocapture` to see the rates.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

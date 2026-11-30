@@ -115,10 +115,16 @@ impl<Identity: IdentifyCaller> PeerHandler for PeerRequests<'_, Identity> {
 
     fn match_secrets(
         &mut self,
-        _peer: crownos_ipc::Caller<'_>,
-        _texts: Vec<String>,
+        peer: crownos_ipc::Caller<'_>,
+        texts: Vec<String>,
     ) -> Result<Vec<VaultMatch>, RemoteError> {
-        Err(crate::ServiceError::Unavailable.into())
+        self.service
+            .match_secrets(
+                &self.identity.identify(peer.credentials),
+                &texts,
+                Instant::now(),
+            )
+            .map_err(Into::into)
     }
 
     fn init(

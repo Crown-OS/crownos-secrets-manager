@@ -11,6 +11,7 @@ pub mod server;
 pub mod service;
 pub mod typing;
 mod util;
+mod value_matcher;
 
 pub use program_policy::ProgramPolicy;
 

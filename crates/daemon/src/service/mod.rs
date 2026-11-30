@@ -4,6 +4,7 @@ mod admin_calls;
 mod agent_calls;
 mod confirmations;
 mod error;
+mod match_calls;
 mod proxy_calls;
 mod run_calls;
 mod typing_calls;
@@ -18,10 +19,11 @@ use secrets_protocol::secrets::Used;
 use secrets_proxy::Proxy;
 use secrets_vault::Vault;
 
-use crate::AdminPolicy;
 use crate::Caller;
 use crate::confirmation::{ConfirmationAsker, NoConfirmation};
 use crate::util::rate::RateLimiter;
+use crate::value_matcher::ValueMatcher;
+use crate::{AdminPolicy, ProgramPolicy};
 
 pub use confirmations::Confirmation;
 pub use error::ServiceError;
@@ -57,6 +59,10 @@ pub struct SecretsService {
     typing_policy: crate::typing::TypingPolicy,
     run_slots: std::sync::Arc<tokio::sync::Semaphore>,
     protected_directories: Vec<PathBuf>,
+    redaction_callers: ProgramPolicy,
+    match_limiter: RateLimiter,
+    /// Made at unlock and after each change to the values, dropped at lock.
+    value_matcher: Option<ValueMatcher>,
 }
 
 impl std::fmt::Debug for SecretsService {
@@ -96,7 +102,18 @@ impl SecretsService {
             run_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(DEFAULT_CONCURRENT_RUNS)),
             protected_directories: run_calls::protected_directories(&data_directory),
             data_directory,
+            redaction_callers: ProgramPolicy::installed_redaction_callers(),
+            match_limiter: RateLimiter::per(Duration::from_secs(60)),
+            value_matcher: None,
         }
+    }
+
+    /// Who may call `match_secrets`; the installed context engine, computer use and Suja when
+    /// not set.
+    #[must_use]
+    pub fn with_redaction_callers(mut self, callers: ProgramPolicy) -> Self {
+        self.redaction_callers = callers;
+        self
     }
 
     /// The programs that start runs; the installed ones when not set.
@@ -151,13 +168,14 @@ impl SecretsService {
     }
 
     /// Locks an expired vault. A locked vault also stops the proxy, which drops its sessions
-    /// with their values and the CA key.
+    /// with their values and the CA key, and drops the value matcher.
     pub fn lock_if_expired(&mut self, now: Instant) {
         if self.vault.lock_if_expired(now) {
             crate::audit::locked_after_timeout();
         }
         if self.vault.locks_in(now).is_none() {
             self.proxy = None;
+            self.value_matcher = None;
         } else if let Some(proxy) = &self.proxy {
             proxy.forget_expired_sessions();
         }

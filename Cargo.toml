@@ -25,6 +25,7 @@ secrets-vault = { path = "crates/secrets-vault" }
 secrets-protocol = { path = "crates/secrets-protocol" }
 secrets-proxy = { path = "crates/secrets-proxy" }
 secrets-run = { path = "crates/secrets-run" }
+crownos-redact = { path = "crates/redact" }
 crownos-ipc = { path = "../crownos-ipc" }
 crownos-config = { path = "../crownos-config", default-features = false }
 crownos-protocols = { path = "../crownos-protocols", features = ["client"] }
@@ -69,6 +70,8 @@ wayland-client = "0.31"
 rustls-pki-types = "1.11"
 time = { version = "0.3.41", default-features = false, features = ["std"] }
 tempfile = "3.27"
+aho-corasick = "1.1.5"
+zeroizing-alloc = "0.1.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

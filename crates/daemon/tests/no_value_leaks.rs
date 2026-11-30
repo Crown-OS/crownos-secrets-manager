@@ -100,7 +100,7 @@ fn start_daemon(
         });
         let service = SecretsService::new(
             vault,
-            AdminPolicy::trusting(vec![PathBuf::from(admin)]),
+            AdminPolicy::trusting(vec![PathBuf::from(&admin)]),
             data_directory,
         )
         .with_concurrent_runs(concurrent_runs)
@@ -109,7 +109,8 @@ fn start_daemon(
             ..Launcher::default()
         }))
         .with_upstream_roots(rustls::RootCertStore::empty())
-        .with_typing_policy(typing_policy);
+        .with_typing_policy(typing_policy)
+        .with_redaction_callers(ProgramPolicy::trusting(vec![PathBuf::from(&admin)]));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -284,6 +285,17 @@ fn no_reply_event_or_log_line_holds_a_value() {
     let listed = recorder.call(|client| client.list()).unwrap();
     let names: Vec<&str> = listed.iter().map(|meta| meta.name.as_str()).collect();
     assert_eq!(names, ["github_token", "unbound"]);
+
+    let screen = format!("token: {}", String::from_utf8_lossy(PLANTED_VALUE));
+    let matched = recorder
+        .call(|client| client.match_secrets(vec![screen]))
+        .unwrap();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].name, name("github_token"));
+    assert_eq!(
+        (matched[0].start, matched[0].end),
+        (7, 7 + PLANTED_VALUE.len())
+    );
 
     let permitted = recorder
         .call(|client| client.type_into(name("github_token"), typing_target("w1")))

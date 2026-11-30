@@ -18,6 +18,7 @@ secrets-proxy = { workspace = true }
 secrets-run = { workspace = true }
 secrets-vault = { workspace = true }
 
+aho-corasick = { workspace = true }
 anyhow = { workspace = true }
 crownos-config = { workspace = true }
 crownos-protocols = { workspace = true }
@@ -32,8 +33,10 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sign
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 wayland-client = { workspace = true }
+zeroizing-alloc = { workspace = true }
 
 [dev-dependencies]
+crownos-redact = { workspace = true }
 crownos-protocols = { workspace = true, features = ["server"] }
 wayland-server = "0.31"
 base64 = { workspace = true }

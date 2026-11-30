@@ -27,6 +27,7 @@ user. A program that runs as your user and searches on purpose can find a value.
 | `crates/daemon` | `crownos-secretsd` | The daemon: one per session, as the `crownos-secretsd` user service |
 | `crates/cli` | `crownos-secrets` | The CLI for you |
 | `crates/mcp` | `crownos-secrets-mcp` | The stdio MCP server for agents |
+| `crates/redact` | | `crownos-redact`: the redaction filter of the context engine, computer use and Suja |
 
 ## Use
 
@@ -140,6 +141,7 @@ key; the CLI turns an absolute path given to `--agent` into `exe:<path>`.
 | `status`, `request` | Any process of your user. `status` shows only the caller's own requests; an admin sees all |
 | `list`, `templates` | Any process of your user, while the vault is unlocked |
 | `type_into`, `fill_login`, `run`, `proxy_session` | Agents that the binding of each secret names |
+| `match_secrets` | `/usr/bin/crown-contextd`, `/usr/bin/crownos-computer-use` and `/usr/bin/sujad`, root-owned |
 | `init`, `unlock`, `add`, `remove`, `bind`, `set_template`, `configure` | Admin executables, with the master password |
 | `lock` | Admin executables |
 
@@ -156,6 +158,68 @@ names, `purpose`) loses its control characters and is cut to a fixed length befo
 a line or an event. Subscribers get a `Used` event for each refused use. After the first
 rate-limit refusal of a caller, further refusals write no line and send no event until a call is
 allowed again. A caller can have at most 4 open requests, and all callers together 64.
+
+## Matching screen text
+
+`match_secrets` tells the programs that redact screen text where the stored values are in it.
+The context engine, computer use and Suja call it before text or a picture goes to an agent or a
+model. See [Redaction](#redaction).
+
+- The caller sends texts. The daemon sends back, for each stored value that it finds, the
+  index of the text, the byte range and the secret name. It never sends a value.
+- Only the root-owned `/usr/bin/crown-contextd`, `/usr/bin/crownos-computer-use` and
+  `/usr/bin/sujad` may call it, as with the typing callers. The binding of a secret does not
+  apply: the call uses no secret, it only finds them. A debug build also accepts the paths in
+  `CROWNOS_SECRETS_DEBUG_REDACTION_CALLERS`, separated by `:`, without the root-owned check.
+- While the vault is locked, the call fails with `LOCKED`. The caller then sends nothing.
+- The daemon makes an Aho-Corasick automaton over the values at each unlock and after each
+  change to the vault, and drops it at lock and at the end of the unlock time. The
+  daemon's allocator zeroes the memory of the automaton when it is dropped (see
+  [Hardening](#hardening)).
+- It does not look for a value shorter than 6 bytes. A short value, such as a PIN or `admin`,
+  occurs in ordinary text by chance. Its matches would hide ordinary words, and each one would
+  tell the caller that a guess of a few characters is a stored value.
+- It does not look for `username` secrets. A user name is not a secret, and it shows in many
+  ordinary places, such as the account menu of a web page.
+- At one place, the longest stored value wins. Matches do not overlap.
+- Limits for each call: 4096 texts, 512 KiB of text and 4096 matches. A call above a limit
+  fails; the client in `crownos-redact` cuts longer input into parts that overlap by 32 KiB, the
+  largest value. Each caller can make 1200 calls a minute.
+- A call that passes writes no audit line, because the callers call for each screen. A refusal
+  writes one line; after the first rate-limit refusal, the next ones write none.
+
+## Redaction
+
+`crates/redact` is the `crownos-redact` library. The context engine, computer use and Suja use
+it for each screen text, accessibility tree and picture before an agent or a model gets them.
+
+- `find_secrets` finds values by their form: provider prefixes (`sk-proj-`, `sk-ant-`, `nvapi-`,
+  `ghp_`, `github_pat_`, `sk_live_`, `rk_live_`, `hf_`, `xoxb-`, `AIza`, `glpat-`, `npm_`,
+  `pypi-`), AWS key ids, JWTs, private keys, passwords in URLs (`postgres://user:pass@host`),
+  Slack and Discord webhooks, `Bearer` and `Basic` credentials, payment cards and IBANs. It also
+  finds the value after a secret name: `OPENAI_API_KEY=…` at the start of a line, a quoted value
+  after `api_key`, `token` or `password` in code, and `--password=…` in a command.
+- It finds long random tokens by their entropy. A run of 24 or more base64url characters is a
+  token when its Shannon entropy is at most 0.5 bits a character below the mean of a random
+  string of the same length and alphabet, when its letter case and digits change at 25 % or more
+  of its character pairs (an upper-case letter before a lower-case one starts a word and does
+  not count), and when it has two or more of upper case, lower case and digits. It does not flag
+  hex digests of 32, 40 and 64 digits (git commits, SHA-256 sums), UUIDs, `data:` URLs, SSH public
+  keys or integrity hashes. Of 21 198 runs of 24 or more characters in the CrownOS sources, it
+  flagged 198 and no code identifier: 185 are random strings (test keys, base64 data), 12 are
+  disk model and serial ids and 1 is a device name. It misses 1.7 % of random base62 tokens of
+  24 characters, 0.2 % of 48 characters, and 8 % of lower-case tokens of 24 characters.
+- `redact_text` replaces each value with `<secret>` and keeps the rest of the line:
+  `OPENAI_API_KEY=<secret>`, `postgres://app:<secret>@db/app`. `redact_text_with_names` writes
+  `<secret:NAME>` where `match_secrets` found a stored value.
+- `redact_image` fills each box, and 2 pixels around it, with an opaque colour, in RGBA or BGRA
+  buffers. It does not blur or pixelate, because software can read short blurred or pixelated
+  text again.
+- `Redactor` runs the detectors and `match_secrets` together. When the vault is locked or the
+  daemon does not answer, it fails with `Locked` or `Unavailable`, and the caller sends no text
+  and no picture. The calls block; async callers run them on a blocking thread.
+- `secret_names` and `is_secret_document` keep only the names of a file that holds secrets,
+  such as `.env`, `*.pem`, `id_*`, `*.key` and `credentials*`.
 
 ## The vault
 
@@ -321,6 +385,9 @@ Register templates with care:
   then turns dumpable off for the rest of its life, before it asks for a password or a value. The
   order matters: the daemon reads the program of the CLI at accept, and the kernel refuses that
   read for a process that is already non-dumpable.
+- The daemon's global allocator (`zeroizing-alloc`) zeroes each allocation when it is freed,
+  and the old block when a buffer grows. So the value matcher that a lock drops, decoded IPC
+  messages and proxy buffers leave no copy of a value in free memory.
 - The daemon locks the pages of the key and of each value with `mlock`. It never unlocks them:
   `mlock` works on full pages, and a page can hold other data too. When `RLIMIT_MEMLOCK` stops a
   lock, the daemon logs this one time.
@@ -361,6 +428,10 @@ The secrets manager does not stop these:
 - A whole-file rollback (see above).
 - Root, the kernel, or a person at the unlocked computer.
 - Values on disk in a hibernation image.
+- A guess shown on screen. A page that shows many guesses learns which one is a stored value
+  if it can also read what the agent gets, because the redacted text names the secret at that
+  place. The 6-byte minimum and the rate limit make this slower; they do not stop it. Do not
+  store a low-entropy secret for agent use.
 
 Use the Claude Code sandbox with `failIfUnavailable` to make an agent shell less powerful.
 

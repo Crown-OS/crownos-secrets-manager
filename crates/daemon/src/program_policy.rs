@@ -1,5 +1,6 @@
 //! Which programs may call a group of methods: the admin methods, where the master password is
-//! the first gate and this the second, and the typing methods, which only computer-use calls.
+//! the first gate and this the second, the typing methods, which only computer-use calls, and
+//! `match_secrets`, which only the programs that redact screen text call.
 
 use std::path::PathBuf;
 
@@ -10,6 +11,11 @@ use crate::Caller;
 const INSTALLED_ADMIN_EXECUTABLES: [&str; 2] =
     ["/usr/bin/crownos-secrets", "/usr/bin/crownos-settings"];
 const INSTALLED_TYPING_CALLERS: [&str; 1] = ["/usr/bin/crownos-computer-use"];
+const INSTALLED_REDACTION_CALLERS: [&str; 3] = [
+    "/usr/bin/crown-contextd",
+    "/usr/bin/crownos-computer-use",
+    "/usr/bin/sujad",
+];
 
 /// Debug builds also accept the paths in these variables, separated by `:`, without the
 /// root-owned check.
@@ -17,6 +23,8 @@ const INSTALLED_TYPING_CALLERS: [&str; 1] = ["/usr/bin/crownos-computer-use"];
 pub const DEBUG_ADMIN_EXECUTABLES_VARIABLE: &str = "CROWNOS_SECRETS_DEBUG_ADMIN_EXECUTABLES";
 #[cfg(debug_assertions)]
 pub const DEBUG_TYPING_CALLERS_VARIABLE: &str = "CROWNOS_SECRETS_DEBUG_TYPING_CALLERS";
+#[cfg(debug_assertions)]
+pub const DEBUG_REDACTION_CALLERS_VARIABLE: &str = "CROWNOS_SECRETS_DEBUG_REDACTION_CALLERS";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TrustedProgram {
@@ -47,6 +55,16 @@ impl ProgramPolicy {
             &INSTALLED_TYPING_CALLERS,
             #[cfg(debug_assertions)]
             DEBUG_TYPING_CALLERS_VARIABLE,
+        )
+    }
+
+    /// The installed context engine, computer-use daemon and Suja daemon, which must be
+    /// root-owned.
+    pub fn installed_redaction_callers() -> Self {
+        Self::installed(
+            &INSTALLED_REDACTION_CALLERS,
+            #[cfg(debug_assertions)]
+            DEBUG_REDACTION_CALLERS_VARIABLE,
         )
     }
 

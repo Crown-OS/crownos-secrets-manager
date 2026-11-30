@@ -36,6 +36,9 @@ impl SecretsService {
             Ok(self.vault.init(password.expose_secret(), now)?)
         });
         audit::admin_call(caller, "init", None, result_name(&result));
+        if result.is_ok() {
+            self.rebuild_value_matcher(now);
+        }
         result
     }
 
@@ -53,6 +56,9 @@ impl SecretsService {
             Ok(self.vault.unlock(password.expose_secret(), now)?)
         });
         audit::admin_call(caller, "unlock", None, result_name(&result));
+        if result.is_ok() {
+            self.rebuild_value_matcher(now);
+        }
         result
     }
 
@@ -63,6 +69,7 @@ impl SecretsService {
         let result = self.require_admin(caller).map(|()| {
             self.vault.lock();
             self.proxy = None;
+            self.value_matcher = None;
         });
         audit::admin_call(caller, "lock", None, result_name(&result));
         result
@@ -197,7 +204,8 @@ impl SecretsService {
     }
 
     /// The admin check, then the master password check, then `change`; one audit line. A
-    /// change ends every proxy session, so no session keeps a binding that was just removed.
+    /// change ends every proxy session, so no session keeps a binding that was just removed,
+    /// and makes the value matcher again, so it follows added and removed values.
     pub(crate) fn change_vault<Changed>(
         &mut self,
         caller: &Caller,
@@ -212,10 +220,11 @@ impl SecretsService {
             let vault = self.vault.authorize(password.expose_secret(), now)?;
             change(vault)
         });
-        if result.is_ok()
-            && let Some(proxy) = &self.proxy
-        {
-            proxy.revoke_all();
+        if result.is_ok() {
+            if let Some(proxy) = &self.proxy {
+                proxy.revoke_all();
+            }
+            self.rebuild_value_matcher(now);
         }
         audit::admin_call(caller, call, name, result_name(&result));
         result

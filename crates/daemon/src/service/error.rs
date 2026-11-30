@@ -1,6 +1,7 @@
 use crownos_ipc::RemoteError;
 use secrets_core::{CoreError, SecretName};
 use secrets_protocol::error_code;
+use secrets_protocol::matching::{MAX_MATCH_BYTES, MAX_MATCH_TEXTS, MAX_MATCHES};
 use secrets_protocol::transfer::TransferError;
 use secrets_vault::VaultError;
 
@@ -31,6 +32,16 @@ pub enum ServiceError {
     Proxy(String),
     #[error("sandbox: {0}")]
     Sandbox(String),
+    #[error("only the context engine, computer use and Suja may match secrets")]
+    NotRedactionCaller,
+    #[error(
+        "too much text: at most {MAX_MATCH_TEXTS} texts and {MAX_MATCH_BYTES} bytes in one call"
+    )]
+    TooLarge,
+    #[error("more than {MAX_MATCHES} matches in one call")]
+    TooManyMatches,
+    #[error("value matcher: {0}")]
+    Matcher(String),
 }
 
 impl From<VaultError> for ServiceError {
@@ -45,17 +56,20 @@ impl From<VaultError> for ServiceError {
 impl From<ServiceError> for RemoteError {
     fn from(error: ServiceError) -> Self {
         let code = match &error {
-            ServiceError::NotAdmin => error_code::UNAUTHORIZED,
+            ServiceError::NotAdmin | ServiceError::NotRedactionCaller => error_code::UNAUTHORIZED,
             ServiceError::Unavailable => error_code::UNAVAILABLE,
             ServiceError::Locked => error_code::LOCKED,
             ServiceError::UnknownSecret(_) => error_code::UNKNOWN_SECRET,
             ServiceError::Invalid(_)
             | ServiceError::InvalidAgent(_)
-            | ServiceError::Transfer(_) => error_code::INVALID_ARGUMENT,
+            | ServiceError::Transfer(_)
+            | ServiceError::TooLarge
+            | ServiceError::TooManyMatches => error_code::INVALID_ARGUMENT,
             ServiceError::RateLimited | ServiceError::TooManyRequests => error_code::RATE_LIMITED,
-            ServiceError::Vault(_) | ServiceError::Proxy(_) | ServiceError::Sandbox(_) => {
-                error_code::VAULT
-            }
+            ServiceError::Vault(_)
+            | ServiceError::Proxy(_)
+            | ServiceError::Sandbox(_)
+            | ServiceError::Matcher(_) => error_code::VAULT,
         };
         Self::new(code, error.to_string())
     }

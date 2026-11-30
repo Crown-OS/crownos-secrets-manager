@@ -4,6 +4,13 @@ use secrets_protocol::secrets;
 use secrets_vault::Vault;
 use tracing_subscriber::EnvFilter;
 
+/// Zeroes each allocation when it is freed, and the old block when a buffer grows. So the value
+/// matcher that a lock drops, decoded IPC messages and proxy buffers leave no copy of a value in
+/// free memory.
+#[global_allocator]
+static ALLOCATOR: zeroizing_alloc::ZeroAlloc<std::alloc::System> =
+    zeroizing_alloc::ZeroAlloc(std::alloc::System);
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
