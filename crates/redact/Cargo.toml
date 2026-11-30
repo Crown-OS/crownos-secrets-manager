@@ -8,9 +8,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+secrets-core = { workspace = true }
 secrets-protocol = { workspace = true }
 
+crownos-ipc = { workspace = true }
 regex = { workspace = true, features = ["perf", "unicode-case"] }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true

@@ -4,20 +4,20 @@ use std::borrow::Cow;
 
 /// A byte range to replace, with the name of the secret when the vault knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Span<'name> {
+pub(crate) struct Span<Name> {
     pub(crate) start: usize,
     pub(crate) end: usize,
-    pub(crate) name: Option<&'name str>,
+    pub(crate) name: Option<Name>,
 }
 
 /// Sorts the spans and joins the ones that overlap or touch. A joined span keeps the first
 /// name in it. A range outside `text` is cut to the text, and a range that cuts a character is
 /// made wider to the full character, so the replacement removes more, never less.
-pub(crate) fn merged<'name>(
+pub(crate) fn merged<Name: Copy>(
     text: &str,
-    spans: impl IntoIterator<Item = Span<'name>>,
-) -> Vec<Span<'name>> {
-    let mut spans: Vec<Span<'name>> = spans
+    spans: impl IntoIterator<Item = Span<Name>>,
+) -> Vec<Span<Name>> {
+    let mut spans: Vec<Span<Name>> = spans
         .into_iter()
         .map(|span| Span {
             start: text.floor_char_boundary(span.start),
@@ -27,7 +27,7 @@ pub(crate) fn merged<'name>(
         .filter(|span| span.start < span.end)
         .collect();
     spans.sort_by_key(|span| span.start);
-    let mut joined: Vec<Span<'name>> = Vec::with_capacity(spans.len());
+    let mut joined: Vec<Span<Name>> = Vec::with_capacity(spans.len());
     for span in spans {
         match joined.last_mut() {
             Some(last) if span.start <= last.end => {
@@ -42,10 +42,10 @@ pub(crate) fn merged<'name>(
 
 /// `text` with each span replaced by `placeholder(name)`. The spans must come from
 /// [`merged`].
-pub(crate) fn replaced<'text>(
+pub(crate) fn replaced<'text, Name: Copy>(
     text: &'text str,
-    spans: &[Span<'_>],
-    placeholder: impl Fn(Option<&str>) -> Cow<'static, str>,
+    spans: &[Span<Name>],
+    placeholder: impl Fn(Option<Name>) -> Cow<'static, str>,
 ) -> Cow<'text, str> {
     if spans.is_empty() {
         return Cow::Borrowed(text);
@@ -65,7 +65,7 @@ pub(crate) fn replaced<'text>(
 mod tests {
     use super::*;
 
-    const fn span(start: usize, end: usize, name: Option<&str>) -> Span<'_> {
+    const fn span(start: usize, end: usize, name: Option<&str>) -> Span<&str> {
         Span { start, end, name }
     }
 
@@ -97,7 +97,7 @@ mod tests {
         let redacted = replaced(text, &spans, |name| Cow::Owned(format!("<{name:?}>")));
         assert_eq!(redacted, "a=<None> b=<Some(\"b\")>");
         assert!(matches!(
-            replaced(text, &[], |_| Cow::Borrowed("")),
+            replaced::<&str>(text, &[], |_| Cow::Borrowed("")),
             Cow::Borrowed(_)
         ));
     }

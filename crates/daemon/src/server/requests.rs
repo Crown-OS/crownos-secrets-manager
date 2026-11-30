@@ -8,7 +8,8 @@ use secrets_core::{
 use secrets_protocol::secrets::PeerHandler;
 use secrets_protocol::transfer::read_value;
 use secrets_protocol::{
-    ProxySessionReply, RequestId, RunReply, SecretMeta, TemplateMeta, TypingTarget, VaultStatus,
+    ProxySessionReply, RequestId, RunReply, SecretMeta, TemplateMeta, TypingTarget, VaultMatch,
+    VaultStatus,
 };
 
 use crate::{IdentifyCaller, SecretsService};
@@ -110,6 +111,14 @@ impl<Identity: IdentifyCaller> PeerHandler for PeerRequests<'_, Identity> {
         Ok(self
             .service
             .revoke_session(&self.identity.identify(peer.credentials), session))
+    }
+
+    fn match_secrets(
+        &mut self,
+        _peer: crownos_ipc::Caller<'_>,
+        _texts: Vec<String>,
+    ) -> Result<Vec<VaultMatch>, RemoteError> {
+        Err(crate::ServiceError::Unavailable.into())
     }
 
     fn init(

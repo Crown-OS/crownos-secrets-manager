@@ -129,6 +129,10 @@ crownos_ipc::protocol! {
         fn proxy_session(names: Vec<SecretName>, ttl_minutes: u32) -> ProxySessionReply;
         /// Ends a proxy session of this caller. Returns whether it was open.
         fn revoke_session(session: u64) -> bool;
+        /// Finds the stored secret values in the texts, so the caller can redact them. Returns
+        /// the ranges and the secret names, never a value. Only the context engine, computer use
+        /// and Suja may call it. `LOCKED` while the vault is locked.
+        fn match_secrets(texts: Vec<String>) -> Vec<VaultMatch>;
 
         /// Admin: creates the vault with the password from the pipe.
         fn init() fds(master_password);

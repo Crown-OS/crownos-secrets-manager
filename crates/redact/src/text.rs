@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 
+use secrets_core::SecretName;
+
 use crate::VaultMatch;
 use crate::detect::find_secrets;
 use crate::util::spans::{Span, merged, replaced};
@@ -11,13 +13,16 @@ use crate::util::spans::{Span, merged, replaced};
 /// `<secret:NAME>`.
 pub const SECRET_PLACEHOLDER: &str = "<secret>";
 
-fn placeholder(name: Option<&str>) -> Cow<'static, str> {
+fn placeholder(name: Option<&SecretName>) -> Cow<'static, str> {
     name.map_or(Cow::Borrowed(SECRET_PLACEHOLDER), |name| {
         Cow::Owned(format!("<secret:{name}>"))
     })
 }
 
-fn detected<'name>(text: &str) -> impl Iterator<Item = Span<'name>> + use<'name> {
+/// The spans of the detectors in `text`, without names.
+pub(crate) fn detected<'name>(
+    text: &str,
+) -> impl Iterator<Item = Span<&'name SecretName>> + use<'name> {
     find_secrets(text).into_iter().map(|hit| Span {
         start: hit.start,
         end: hit.end,
@@ -42,7 +47,7 @@ pub fn redact_text_with_names<'text>(
     let known = vault_matches.iter().map(|found| Span {
         start: found.start,
         end: found.end,
-        name: Some(found.name.as_str()),
+        name: Some(&found.name),
     });
     replaced(
         text,
