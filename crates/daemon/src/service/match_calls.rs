@@ -18,7 +18,9 @@ pub(super) const MATCH_CALLS_PER_MINUTE: u32 = 1200;
 
 impl SecretsService {
     /// The stored values in `texts`. A successful call writes no audit line, because the
-    /// callers call for each screen; a refusal writes one.
+    /// callers call for each screen; a refusal writes one. A call while the vault is locked
+    /// writes none either: the callers call for each screen while it is locked, and the lock
+    /// itself is in the audit trail.
     ///
     /// # Errors
     ///
@@ -45,6 +47,18 @@ impl SecretsService {
             audit::match_refused(caller, "not-a-redaction-caller");
             return Err(ServiceError::NotRedactionCaller);
         }
+        self.find_stored_values(texts, now).inspect_err(|error| {
+            if let Some(outcome) = refusal_outcome(error) {
+                audit::match_refused(caller, outcome);
+            }
+        })
+    }
+
+    fn find_stored_values(
+        &mut self,
+        texts: &[String],
+        now: Instant,
+    ) -> Result<Vec<VaultMatch>, ServiceError> {
         let bytes: usize = texts.iter().map(String::len).sum();
         if texts.len() > MAX_MATCH_TEXTS || bytes > MAX_MATCH_BYTES {
             return Err(ServiceError::TooLarge);
@@ -69,5 +83,17 @@ impl SecretsService {
             Ok(matcher) => self.value_matcher = Some(matcher),
             Err(error) => tracing::warn!(%error, "no value matcher; match_secrets makes one later"),
         }
+    }
+}
+
+/// The audit outcome of a refused match, or `None` for a call while the vault is locked.
+const fn refusal_outcome(error: &ServiceError) -> Option<&'static str> {
+    match error {
+        ServiceError::Locked => None,
+        ServiceError::TooLarge => Some("too-large"),
+        ServiceError::TooManyMatches => Some("too-many-matches"),
+        ServiceError::Matcher(_) => Some("matcher-failed"),
+        ServiceError::Vault(_) => Some("vault-failed"),
+        _ => Some("failed"),
     }
 }
