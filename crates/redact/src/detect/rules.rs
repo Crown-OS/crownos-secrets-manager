@@ -2,10 +2,12 @@
 
 use std::sync::LazyLock;
 
+use std::ops::Range;
+
 use regex::Regex;
 
 use super::{SecretKind, SecretMatch};
-use crate::util::luhn;
+use crate::util::{grouped_numbers, luhn};
 
 /// A name that ends with a secret word as a whole segment: `OPENAI_API_KEY`, `db.password`,
 /// `apiKey` and `clientSecret` are secret names. `KEYBOARD_LAYOUT`, `PASSPORT` and
@@ -26,13 +28,52 @@ const VALUE_END: &str = r#"(?:['"`,;#}\]]|\s|$)"#;
 
 type Verify = fn(&str) -> bool;
 
+/// The secrets inside a match, as ranges of the match.
+type Locate = fn(&str) -> Vec<Range<usize>>;
+
+/// What a rule does with a match: keep it when it passes a check, or find the secrets inside it.
+#[derive(Clone, Copy)]
+enum Check {
+    Verify(Verify),
+    Locate(Locate),
+}
+
 const fn always(_: &str) -> bool {
     true
 }
 
-fn iban(text: &str) -> bool {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    luhn::iban_is_valid(&compact)
+/// A card number is 13 to 19 digits, written with a space or `-` between the groups.
+const CARD_SPAN_MAX_BYTES: usize = 2 * luhn::CARD_MAX_DIGITS - 1;
+
+const fn is_card_separator(character: char) -> bool {
+    matches!(character, ' ' | '-')
+}
+
+fn card_numbers(run: &str) -> Vec<Range<usize>> {
+    grouped_numbers::valid_spans(
+        run,
+        is_card_separator,
+        CARD_SPAN_MAX_BYTES,
+        luhn::is_card_number,
+    )
+}
+
+/// An IBAN is at most 34 characters, written in groups of four with a space between them.
+const IBAN_SPAN_MAX_BYTES: usize = luhn::IBAN_MAX_LENGTH + luhn::IBAN_MAX_LENGTH / 4;
+
+const fn is_iban_separator(character: char) -> bool {
+    character == ' '
+}
+
+/// The IBAN at the start of `run`, the country code of which the pattern found.
+fn ibans(run: &str) -> Vec<Range<usize>> {
+    grouped_numbers::valid_spans(run, is_iban_separator, IBAN_SPAN_MAX_BYTES, |text| {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        luhn::iban_is_valid(&compact)
+    })
+    .into_iter()
+    .take_while(|span| span.start == 0)
+    .collect()
 }
 
 /// An unquoted value after a secret name is a secret unless it is a reference to one: a
@@ -52,8 +93,11 @@ fn is_literal_value(value: &str) -> bool {
 
 /// The rules in order of priority, as kind, pattern and check. A pattern with a `value` group
 /// matches the value only; else the whole match is the secret.
-fn rule_sources() -> Vec<(SecretKind, String, Verify)> {
-    let rule = |kind, pattern: &str, verify: Verify| (kind, pattern.to_owned(), verify);
+fn rule_sources() -> Vec<(SecretKind, String, Check)> {
+    let rule =
+        |kind, pattern: &str, verify: Verify| (kind, pattern.to_owned(), Check::Verify(verify));
+    let located =
+        |kind, pattern: &str, locate: Locate| (kind, pattern.to_owned(), Check::Locate(locate));
     let token = |pattern: &str| rule(SecretKind::ApiToken, pattern, always);
     vec![
         rule(
@@ -116,15 +160,15 @@ fn rule_sources() -> Vec<(SecretKind, String, Verify)> {
         token(r"\bglpat-[A-Za-z0-9_\-]{20,}"),
         token(r"\bnpm_[A-Za-z0-9]{36}\b"),
         token(r"\bpypi-[A-Za-z0-9_\-]{50,}"),
-        rule(
+        located(
             SecretKind::PaymentCard,
-            r"\b(?:\d[ -]?){13,19}\b",
-            luhn::is_card_number,
+            r"\b\d(?:[ -]?\d){12,}\b",
+            card_numbers,
         ),
-        rule(
+        located(
             SecretKind::Iban,
-            r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\b",
-            iban,
+            r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{1,4})+\b",
+            ibans,
         ),
     ]
 }
@@ -132,18 +176,18 @@ fn rule_sources() -> Vec<(SecretKind, String, Verify)> {
 struct Rule {
     kind: SecretKind,
     pattern: Regex,
-    verify: Verify,
+    check: Check,
 }
 
 /// A pattern that does not compile is left out. The test `every_rule_compiles` finds it.
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     rule_sources()
         .into_iter()
-        .filter_map(|(kind, source, verify)| {
+        .filter_map(|(kind, source, check)| {
             Some(Rule {
                 kind,
                 pattern: Regex::new(&source).ok()?,
-                verify,
+                check,
             })
         })
         .collect()
@@ -152,19 +196,31 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// The matches of every rule, rule by rule.
 pub(super) fn matches(text: &str) -> impl Iterator<Item = SecretMatch> + '_ {
     RULES.iter().flat_map(move |rule| {
-        rule.pattern
-            .captures_iter(text)
-            .filter_map(move |captures| {
-                let hit = captures
-                    .name("value")
-                    .filter(|value| !value.is_empty())
-                    .or_else(|| captures.get(0))?;
-                (rule.verify)(hit.as_str()).then_some(SecretMatch {
-                    kind: rule.kind,
-                    start: hit.start(),
-                    end: hit.end(),
-                })
+        rule.pattern.captures_iter(text).flat_map(move |captures| {
+            let hit = captures
+                .name("value")
+                .filter(|value| !value.is_empty())
+                .or_else(|| captures.get(0));
+            let spans: Vec<Range<usize>> = match (hit, rule.check) {
+                (None, _) => Vec::new(),
+                (Some(hit), Check::Verify(verify)) => {
+                    if verify(hit.as_str()) {
+                        vec![hit.range()]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                (Some(hit), Check::Locate(locate)) => locate(hit.as_str())
+                    .into_iter()
+                    .map(|span| hit.start() + span.start..hit.start() + span.end)
+                    .collect(),
+            };
+            spans.into_iter().map(|span| SecretMatch {
+                kind: rule.kind,
+                start: span.start,
+                end: span.end,
             })
+        })
     })
 }
 
@@ -203,6 +259,33 @@ mod tests {
         );
         assert!(values("https://example.com?x=1#a:b@c").is_empty());
         assert!(values("https://example.com:8443/path").is_empty());
+    }
+
+    #[test]
+    fn a_card_with_a_cvv_or_an_expiry_after_it_is_found() {
+        for text in [
+            "4111 1111 1111 1111 123",
+            "4111 1111 1111 1111 12/29",
+            "ref 12 4111 1111 1111 1111",
+        ] {
+            assert_eq!(values(text), ["4111 1111 1111 1111"], "{text}");
+        }
+        assert_eq!(values("4111-1111-1111-1111-123"), ["4111-1111-1111-1111"]);
+        assert_eq!(
+            values("4111 1111 1111 1111 5500 0000 0000 0004"),
+            ["4111 1111 1111 1111", "5500 0000 0000 0004"]
+        );
+        assert!(values("4111 1111 1111 1112 123").is_empty());
+    }
+
+    #[test]
+    fn an_iban_with_a_word_after_it_is_found() {
+        assert_eq!(values("BE68 5390 0754 7034 EUR"), ["BE68 5390 0754 7034"]);
+        assert_eq!(
+            values("DE89 3704 0044 0532 0130 00 EUR"),
+            ["DE89 3704 0044 0532 0130 00"]
+        );
+        assert_eq!(values("GB82WEST12345698765432"), ["GB82WEST12345698765432"]);
     }
 
     #[test]
