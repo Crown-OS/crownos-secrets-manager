@@ -30,11 +30,6 @@ const fn always(_: &str) -> bool {
     true
 }
 
-fn luhn_digits(text: &str) -> bool {
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-    (13..=19).contains(&digits.len()) && luhn::is_valid(&digits)
-}
-
 fn iban(text: &str) -> bool {
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     luhn::iban_is_valid(&compact)
@@ -124,7 +119,7 @@ fn rule_sources() -> Vec<(SecretKind, String, Verify)> {
         rule(
             SecretKind::PaymentCard,
             r"\b(?:\d[ -]?){13,19}\b",
-            luhn_digits,
+            luhn::is_card_number,
         ),
         rule(
             SecretKind::Iban,
