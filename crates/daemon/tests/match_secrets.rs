@@ -431,3 +431,73 @@ fn each_refusal_of_a_redaction_caller_is_audited() {
     assert_eq!(log.matches("match-secrets").count(), 2, "{log}");
 }
 
+#[test]
+fn overlapping_values_are_both_found_and_redacted_whole() {
+    let directory = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut service = service(&directory.path().join("secrets.vault"), now);
+    let admin = caller(ADMIN);
+    for (secret, value) in [
+        ("short_password", b"123456".as_slice()),
+        ("long_password", b"6passwordsupersecret".as_slice()),
+    ] {
+        let value = SecretSlice::from(value.to_vec());
+        service
+            .add(
+                &admin,
+                &name(secret),
+                SecretKind::Password,
+                bytes(PASSWORD),
+                move || Ok(value),
+                now,
+            )
+            .unwrap();
+    }
+    let screen = "typed 123456passwordsupersecret here";
+    let found = service
+        .match_secrets(&caller(REDACTOR), &texts(&[screen]), now)
+        .unwrap();
+    let mut names: Vec<String> = found.iter().map(|found| found.name.to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["long_password", "short_password"]);
+    let redacted = crownos_redact::redact_text_with_names(screen, &found);
+    assert!(
+        !redacted.contains("123456") && !redacted.contains("supersecret"),
+        "{redacted}"
+    );
+    assert!(
+        redacted.starts_with("typed <secret:") && redacted.ends_with("> here"),
+        "{redacted}"
+    );
+}
+
+#[test]
+fn a_run_of_one_value_is_one_range() {
+    let directory = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut service = service(&directory.path().join("secrets.vault"), now);
+    service
+        .add(
+            &caller(ADMIN),
+            &name("dashes"),
+            SecretKind::Password,
+            bytes(PASSWORD),
+            bytes(b"zzzzzzzz"),
+            now,
+        )
+        .unwrap();
+    let run = "z".repeat(MAX_MATCHES * 2);
+    let found = service
+        .match_secrets(&caller(REDACTOR), &texts(&["x", &run]), now)
+        .unwrap();
+    assert_eq!(
+        found,
+        [VaultMatch {
+            text_index: 1,
+            start: 0,
+            end: run.len(),
+            name: name("dashes"),
+        }]
+    );
+}
+

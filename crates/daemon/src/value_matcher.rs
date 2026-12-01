@@ -5,6 +5,8 @@
 //! it at lock. The Aho-Corasick automaton holds the values in its own memory; the zeroing
 //! allocator of the daemon (`main.rs`) zeroes that memory when the matcher is dropped.
 
+use std::collections::{HashMap, HashSet};
+
 use aho_corasick::{AhoCorasick, MatchKind};
 use secrecy::ExposeSecret as _;
 use secrets_core::{SecretKind, SecretName};
@@ -47,27 +49,45 @@ impl ValueMatcher {
             .filter(|(_, value)| value.len() >= MIN_MATCHED_VALUE_BYTES)
             .unzip();
         let automaton = AhoCorasick::builder()
-            .match_kind(MatchKind::LeftmostLongest)
+            .match_kind(MatchKind::Standard)
             .build(&values)
             .map_err(|error| ServiceError::Matcher(error.to_string()))?;
         Ok(Self { automaton, names })
     }
 
-    /// Every stored value in `texts`, without overlaps; the longest value wins at a place.
+    /// Every occurrence of every stored value in `texts`, also where two values overlap, so
+    /// that the redaction covers the union of their ranges. Occurrences of one value that
+    /// overlap each other, such as in a run of one character, are one range. Two secrets with
+    /// the same value give one range, with the name of the first.
     ///
     /// # Errors
     ///
     /// [`ServiceError::TooManyMatches`] above [`MAX_MATCHES`], so that the reply fits one frame.
     pub(crate) fn find(&self, texts: &[String]) -> Result<Vec<VaultMatch>, ServiceError> {
-        let mut found = Vec::new();
+        let mut found: Vec<VaultMatch> = Vec::new();
         for (text_index, text) in texts.iter().enumerate() {
-            for hit in self.automaton.find_iter(text.as_bytes()) {
-                let Some(name) = self.names.get(hit.pattern().as_usize()) else {
+            let mut last_range_of_value: HashMap<usize, usize> = HashMap::new();
+            let mut reported_ranges: HashSet<(usize, usize)> = HashSet::new();
+            for hit in self.automaton.find_overlapping_iter(text.as_bytes()) {
+                let value = hit.pattern().as_usize();
+                let Some(name) = self.names.get(value) else {
                     continue;
                 };
+                let overlapping = last_range_of_value
+                    .get(&value)
+                    .and_then(|index| found.get_mut(*index))
+                    .filter(|range| hit.start() < range.end);
+                if let Some(range) = overlapping {
+                    range.end = hit.end();
+                    continue;
+                }
+                if !reported_ranges.insert((hit.start(), hit.end())) {
+                    continue;
+                }
                 if found.len() == MAX_MATCHES {
                     return Err(ServiceError::TooManyMatches);
                 }
+                last_range_of_value.insert(value, found.len());
                 found.push(VaultMatch {
                     text_index,
                     start: hit.start(),
