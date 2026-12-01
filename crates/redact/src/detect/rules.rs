@@ -97,7 +97,7 @@ fn rule_sources() -> Vec<(SecretKind, String, Verify)> {
         ),
         rule(
             SecretKind::UrlPassword,
-            r#"(?i)\b[a-z][a-z0-9+.\-]*://[^\s:/@'"<>]*:(?P<value>[^\s:/@'"<>]+)@"#,
+            r#"(?i)\b[a-z][a-z0-9+.\-]*://[^\s:/?#@'"<>]*:(?P<value>[^\s/?#'"<>]+)@"#,
             always,
         ),
         rule(
@@ -201,6 +201,13 @@ mod tests {
         assert_eq!(values("redis://:s3cr3t-pass@cache:6379/0"), ["s3cr3t-pass"]);
         assert!(values("ssh://git@github.com/crown-os/repo.git").is_empty());
         assert!(values("https://example.com/a:b@c").is_empty());
+        assert_eq!(values("postgres://u:p@ss:w0rd@db/app"), ["p@ss:w0rd"]);
+        assert_eq!(
+            values("mysql://app:pa:ss@db/app and mail@example.com"),
+            ["pa:ss"]
+        );
+        assert!(values("https://example.com?x=1#a:b@c").is_empty());
+        assert!(values("https://example.com:8443/path").is_empty());
     }
 
     #[test]
