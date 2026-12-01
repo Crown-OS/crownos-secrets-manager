@@ -63,8 +63,8 @@ impl From<ServiceError> for RemoteError {
             ServiceError::Invalid(_)
             | ServiceError::InvalidAgent(_)
             | ServiceError::Transfer(_)
-            | ServiceError::TooLarge
-            | ServiceError::TooManyMatches => error_code::INVALID_ARGUMENT,
+            | ServiceError::TooLarge => error_code::INVALID_ARGUMENT,
+            ServiceError::TooManyMatches => error_code::TOO_MANY_MATCHES,
             ServiceError::RateLimited | ServiceError::TooManyRequests => error_code::RATE_LIMITED,
             ServiceError::Vault(_)
             | ServiceError::Proxy(_)

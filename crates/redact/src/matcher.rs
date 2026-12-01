@@ -29,11 +29,24 @@ impl std::fmt::Debug for SecretsMatcher {
     }
 }
 
+/// A long text that has more stored values than one reply can name is matched again in pieces
+/// of this size. Each piece overlaps the next by [`MATCH_PART_OVERLAP_BYTES`], so each value is
+/// in one piece in full.
+const SPLIT_PIECE_BYTES: usize = 2 * MATCH_PART_OVERLAP_BYTES;
+
 /// A text, or a part of a long text, as it goes into one call.
+#[derive(Clone, Copy)]
 struct Part<'text> {
     text_index: usize,
     offset: usize,
     text: &'text str,
+}
+
+/// Why one call gave no matches.
+enum CallError {
+    /// The texts hold more values than one reply can name.
+    TooManyMatches,
+    Failed(RedactError),
 }
 
 impl SecretsMatcher {
@@ -88,64 +101,135 @@ impl SecretsMatcher {
         let parts = parts(texts);
         let mut found = Vec::new();
         for batch in batches(&parts) {
-            for vault_match in self.call(batch)? {
-                let part = batch.get(vault_match.text_index).ok_or_else(|| {
-                    RedactError::Unavailable("the daemon named a text that it did not get".into())
-                })?;
-                found.push(VaultMatch {
-                    text_index: part.text_index,
-                    start: part.offset + vault_match.start,
-                    end: part.offset + vault_match.end,
-                    name: vault_match.name,
-                });
-            }
+            self.match_batch(batch, &mut found)?;
         }
         found.sort_by_key(|found| (found.text_index, found.start, found.end));
         found.dedup();
         Ok(found)
     }
 
-    fn call(&mut self, batch: &[Part<'_>]) -> Result<Vec<VaultMatch>, RedactError> {
+    /// Adds the matches of `batch` to `found`. When the daemon has more matches than one reply
+    /// can name, the batch goes again in halves, and a long text in pieces. A piece that still
+    /// has too many matches fails the call.
+    fn match_batch(
+        &mut self,
+        batch: &[Part<'_>],
+        found: &mut Vec<VaultMatch>,
+    ) -> Result<(), RedactError> {
+        let matches = match self.call(batch) {
+            Ok(matches) => matches,
+            Err(CallError::Failed(error)) => return Err(error),
+            Err(CallError::TooManyMatches) => {
+                let smaller = smaller_batches(batch).ok_or_else(|| {
+                    RedactError::Unavailable(
+                        "the text holds more stored values than one reply can name".into(),
+                    )
+                })?;
+                for smaller_batch in smaller {
+                    self.match_batch(&smaller_batch, found)?;
+                }
+                return Ok(());
+            }
+        };
+        for vault_match in matches {
+            let part = batch.get(vault_match.text_index).ok_or_else(|| {
+                RedactError::Unavailable("the daemon named a text that it did not get".into())
+            })?;
+            found.push(VaultMatch {
+                text_index: part.text_index,
+                start: part.offset + vault_match.start,
+                end: part.offset + vault_match.end,
+                name: vault_match.name,
+            });
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, batch: &[Part<'_>]) -> Result<Vec<VaultMatch>, CallError> {
         let texts = batch.iter().map(|part| part.text.to_owned()).collect();
-        let client = self.client()?;
+        let client = self.client().map_err(CallError::Failed)?;
         let reply = client
             .match_secrets(texts)
             .and_then(|pending| client.wait(pending, Some(CALL_TIMEOUT)));
         match reply {
             Ok(found) => Ok(found),
             Err(crownos_ipc::Error::Remote(remote)) if remote.code == error_code::LOCKED => {
-                Err(RedactError::Locked)
+                Err(CallError::Failed(RedactError::Locked))
+            }
+            Err(crownos_ipc::Error::Remote(remote))
+                if remote.code == error_code::TOO_MANY_MATCHES =>
+            {
+                Err(CallError::TooManyMatches)
             }
             Err(crownos_ipc::Error::Remote(remote)) => {
-                Err(RedactError::Unavailable(remote.message))
+                Err(CallError::Failed(RedactError::Unavailable(remote.message)))
             }
             Err(error) => {
                 self.client = None;
-                Err(RedactError::Unavailable(error.to_string()))
+                Err(CallError::Failed(RedactError::Unavailable(
+                    error.to_string(),
+                )))
             }
         }
     }
 }
 
-/// Each text, with a text longer than [`MAX_MATCH_BYTES`] cut into parts that overlap.
-fn parts<'text>(texts: &[&'text str]) -> Vec<Part<'text>> {
-    let mut parts = Vec::with_capacity(texts.len());
-    for (text_index, text) in texts.iter().enumerate() {
-        let mut start = 0;
-        loop {
-            let end = text.floor_char_boundary(start + MAX_MATCH_BYTES);
-            parts.push(Part {
-                text_index,
-                offset: start,
-                text: text.get(start..end).unwrap_or_default(),
-            });
-            if end >= text.len() {
-                break;
-            }
-            start = text.floor_char_boundary(end - MATCH_PART_OVERLAP_BYTES);
+/// `batch` as smaller batches: two halves, or a long text as pieces of [`SPLIT_PIECE_BYTES`].
+/// `None` when the batch is one text that cannot be cut smaller.
+fn smaller_batches<'text>(batch: &[Part<'text>]) -> Option<Vec<Vec<Part<'text>>>> {
+    match batch {
+        [] => None,
+        [part] if part.text.len() > SPLIT_PIECE_BYTES => Some(
+            cut(*part, SPLIT_PIECE_BYTES)
+                .into_iter()
+                .map(|piece| vec![piece])
+                .collect(),
+        ),
+        [_] => None,
+        _ => {
+            let (first, second) = batch.split_at(batch.len() / 2);
+            Some(vec![first.to_vec(), second.to_vec()])
         }
     }
-    parts
+}
+
+/// `part` cut into pieces of at most `max_bytes` that overlap by [`MATCH_PART_OVERLAP_BYTES`].
+/// `max_bytes` must be larger than the overlap.
+fn cut(part: Part<'_>, max_bytes: usize) -> Vec<Part<'_>> {
+    let text = part.text;
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    loop {
+        let end = text.floor_char_boundary(start + max_bytes);
+        pieces.push(Part {
+            text_index: part.text_index,
+            offset: part.offset + start,
+            text: text.get(start..end).unwrap_or_default(),
+        });
+        if end >= text.len() {
+            break;
+        }
+        start = text.floor_char_boundary(end - MATCH_PART_OVERLAP_BYTES);
+    }
+    pieces
+}
+
+/// Each text, with a text longer than [`MAX_MATCH_BYTES`] cut into parts that overlap.
+fn parts<'text>(texts: &[&'text str]) -> Vec<Part<'text>> {
+    texts
+        .iter()
+        .enumerate()
+        .flat_map(|(text_index, text)| {
+            cut(
+                Part {
+                    text_index,
+                    offset: 0,
+                    text,
+                },
+                MAX_MATCH_BYTES,
+            )
+        })
+        .collect()
 }
 
 /// Groups of parts that each fit one call.
@@ -174,7 +258,7 @@ fn batches<'parts, 'text>(
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -224,5 +308,33 @@ mod tests {
             assert!(batch.len() <= MAX_MATCH_TEXTS);
             assert!(batch.iter().map(|part| part.text.len()).sum::<usize>() <= MAX_MATCH_BYTES);
         }
+    }
+
+    #[test]
+    fn a_crowded_batch_goes_again_in_halves_and_a_long_text_in_pieces() {
+        let short = Part {
+            text_index: 0,
+            offset: 0,
+            text: "a",
+        };
+        let halves = smaller_batches(&[short, short, short]).unwrap();
+        assert_eq!(halves.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
+        assert!(smaller_batches(&[short]).is_none());
+
+        let long = "z".repeat(SPLIT_PIECE_BYTES * 2);
+        let part = Part {
+            text_index: 3,
+            offset: 100,
+            text: &long,
+        };
+        let pieces = smaller_batches(&[part]).unwrap();
+        assert!(pieces.len() > 1);
+        for piece in pieces.iter().flatten() {
+            assert_eq!(piece.text_index, 3);
+            assert!(piece.text.len() <= SPLIT_PIECE_BYTES);
+        }
+        let last = pieces.last().and_then(|batch| batch.first()).unwrap();
+        assert_eq!(last.offset + last.text.len(), 100 + long.len());
+        assert!(smaller_batches(&[pieces[0][0]]).is_none());
     }
 }

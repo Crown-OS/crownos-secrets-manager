@@ -501,3 +501,32 @@ fn a_run_of_one_value_is_one_range() {
     );
 }
 
+#[test]
+fn the_redactor_splits_a_text_with_more_values_than_one_reply() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket_directory = directory.path().join("runtime");
+    start_daemon(
+        &socket_directory,
+        directory.path().join("data/secrets.vault"),
+        CapturedLog::default(),
+    );
+    let mut admin = Client::connect_in(&socket_directory).unwrap();
+    let pending = admin.init(value_pipe(PASSWORD).unwrap()).unwrap();
+    admin.wait(pending, TIMEOUT).unwrap();
+    let pending = admin
+        .add(
+            name("door_code"),
+            SecretKind::Note,
+            value_pipe(PASSWORD).unwrap(),
+            value_pipe(PLAIN_VALUE).unwrap(),
+        )
+        .unwrap();
+    admin.wait(pending, TIMEOUT).unwrap();
+
+    let occurrences = MAX_MATCHES + 1000;
+    let screen = "plover-anvil-91, ".repeat(occurrences);
+    let mut redactor = Redactor::new(SecretsMatcher::connect_in(&socket_directory).unwrap());
+    let redacted = redactor.redact_text(&screen).unwrap();
+    assert!(!redacted.contains("plover"));
+    assert_eq!(redacted.matches("<secret:door_code>").count(), occurrences);
+}
