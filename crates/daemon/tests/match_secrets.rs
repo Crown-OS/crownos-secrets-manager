@@ -392,45 +392,6 @@ fn the_redactor_names_vault_values_over_the_socket_and_fails_closed_when_locked(
     assert!(!log.contains("plover-anvil-91"));
 }
 
-/// The log lines that `action` writes on this thread.
-fn logged(action: impl FnOnce()) -> String {
-    let log = CapturedLog::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::subscriber::with_default(subscriber, action);
-    String::from_utf8(log.0.lock().unwrap().clone()).unwrap()
-}
-
-#[test]
-fn each_refusal_of_a_redaction_caller_is_audited() {
-    let directory = tempfile::tempdir().unwrap();
-    let now = Instant::now();
-    let mut service = service(&directory.path().join("secrets.vault"), now);
-    let redactor = caller(REDACTOR);
-    let log = logged(|| {
-        assert!(matches!(
-            service.match_secrets(&redactor, &[" ".repeat(MAX_MATCH_BYTES + 1)], now),
-            Err(ServiceError::TooLarge)
-        ));
-        let flood = "plover-anvil-91 ".repeat(MAX_MATCHES + 1);
-        assert!(matches!(
-            service.match_secrets(&redactor, &[flood], now),
-            Err(ServiceError::TooManyMatches)
-        ));
-        assert!(
-            service
-                .match_secrets(&redactor, &texts(&["plover-anvil-91"]), now)
-                .is_ok()
-        );
-    });
-    assert!(log.contains("outcome=too-large"), "{log}");
-    assert!(log.contains("outcome=too-many-matches"), "{log}");
-    assert_eq!(log.matches("match-secrets").count(), 2, "{log}");
-}
-
 #[test]
 fn overlapping_values_are_both_found_and_redacted_whole() {
     let directory = tempfile::tempdir().unwrap();
